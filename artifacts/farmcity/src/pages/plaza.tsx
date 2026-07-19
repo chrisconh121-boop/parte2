@@ -5,6 +5,7 @@ import { IsometricCanvas } from '@/components/isometric-canvas';
 import { OwnAvatarPanel } from '@/components/panels/own-avatar-panel';
 import { OtherPlayerPanel } from '@/components/panels/other-player-panel';
 import { WorldObjectPanel } from '@/components/panels/world-object-panel';
+import type { WorldObjectType } from '@/components/panels/world-object-panel';
 import { useGetPlazaStatus } from '@workspace/api-client-react';
 import type { Avatar, PlayerSummary } from '@workspace/api-client-react';
 
@@ -25,7 +26,7 @@ interface ChatEntry {
 type PanelState =
   | { kind: 'self' }
   | { kind: 'player'; player: WsPlayer }
-  | { kind: 'object'; name: string };
+  | { kind: 'object'; objectType: WorldObjectType };
 
 export default function Plaza() {
   const { token, player: authPlayer, logout } = useAuth();
@@ -178,7 +179,7 @@ export default function Plaza() {
           onMove={handleMove}
           onClickSelf={() => setPanel({ kind: 'self' })}
           onClickPlayer={(p) => setPanel({ kind: 'player', player: p as WsPlayer })}
-          onClickObject={(name) => setPanel({ kind: 'object', name })}
+          onClickObject={(type) => setPanel({ kind: 'object', objectType: type as WorldObjectType })}
         />
       </div>
 
@@ -229,15 +230,17 @@ export default function Plaza() {
         </div>
       </div>
 
-      {/* Chat */}
-      <div className="absolute bottom-3 left-3 w-72 flex flex-col gap-1">
+      {/* Bottom HUD */}
+      <div className="absolute bottom-0 left-0 right-0 pointer-events-none">
+        {/* Chat history bubble */}
         {chatMessages.length > 0 && (
           <div
-            className="overflow-y-auto px-2 py-1 flex flex-col gap-0.5"
+            className="mx-2 mb-1 overflow-y-auto px-2 py-1 flex flex-col gap-0.5 pointer-events-auto"
             style={{
-              background: 'rgba(0,0,0,0.6)',
-              border: '2px solid #7A4F1E',
-              maxHeight: 150,
+              background: 'rgba(0,0,0,0.65)',
+              border: '2px solid #3D2010',
+              borderBottom: 'none',
+              maxHeight: 120,
             }}
           >
             {chatMessages.map((m, i) => (
@@ -249,29 +252,78 @@ export default function Plaza() {
             <div ref={chatEndRef} />
           </div>
         )}
-        <div className="flex gap-1">
-          <input
-            className="flex-1 px-2 py-1 font-['VT323'] text-sm focus:outline-none"
-            style={{
-              background: 'rgba(0,0,0,0.75)',
-              color: '#fff',
-              border: '2px solid #7A4F1E',
-            }}
-            placeholder="Escribe un mensaje..."
-            value={chatInput}
-            onChange={(e) => setChatInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') handleSendChat();
-            }}
-            maxLength={200}
-          />
+
+        {/* Chat input row */}
+        <div
+          className="flex items-center gap-0 mx-0 pointer-events-auto"
+          style={{ background: 'rgba(20,20,20,0.92)', borderTop: '3px solid #3D2010' }}
+        >
+          <div className="flex items-center flex-1 px-3 py-2 gap-2">
+            <span className="text-lg select-none">💬</span>
+            <input
+              className="flex-1 bg-transparent font-['VT323'] text-base focus:outline-none"
+              style={{ color: '#fff' }}
+              placeholder="Decir..."
+              value={chatInput}
+              onChange={(e) => setChatInput(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') handleSendChat(); }}
+              maxLength={200}
+            />
+          </div>
           <button
-            className="px-3 py-1 font-['VT323'] text-sm transition-opacity hover:opacity-80"
-            style={{ background: '#7A4F1E', color: '#fff', border: '2px solid #3D2010' }}
             onClick={handleSendChat}
+            className="flex items-center justify-center transition-opacity hover:opacity-80 active:scale-95"
+            style={{
+              background: '#2ECC71',
+              width: 48,
+              height: 48,
+              border: 'none',
+              borderLeft: '2px solid rgba(0,0,0,0.4)',
+              color: '#fff',
+              fontSize: 20,
+              flexShrink: 0,
+            }}
           >
             ▶
           </button>
+        </div>
+
+        {/* Action toolbar */}
+        <div
+          className="flex items-center justify-around pointer-events-auto"
+          style={{
+            background: 'rgba(15,15,15,0.95)',
+            borderTop: '2px solid #3D2010',
+            paddingBottom: 'env(safe-area-inset-bottom, 4px)',
+          }}
+        >
+          {[
+            { emoji: '🏠', label: 'Crear Sala', badge: null },
+            { emoji: '🎒', label: 'Inventario', badge: null },
+            { emoji: '📬', label: 'Solicitudes', badge: 0 },
+            { emoji: '⚙️', label: 'Ajustes', badge: null },
+          ].map(({ emoji, label, badge }) => (
+            <button
+              key={label}
+              className="flex flex-col items-center justify-center py-2 px-4 gap-0.5 transition-opacity hover:opacity-70 active:scale-95 relative"
+              style={{ background: 'transparent', border: 'none', minWidth: 70 }}
+            >
+              <span className="text-2xl leading-none relative">
+                {emoji}
+                {badge !== null && badge > 0 && (
+                  <span
+                    className="absolute -top-1 -right-2 font-['VT323'] text-xs px-1 leading-none"
+                    style={{ background: '#E74C3C', color: '#fff', borderRadius: 2 }}
+                  >
+                    {badge}
+                  </span>
+                )}
+              </span>
+              <span className="font-['VT323'] text-xs" style={{ color: '#ccc' }}>
+                {label}
+              </span>
+            </button>
+          ))}
         </div>
       </div>
 
@@ -291,7 +343,7 @@ export default function Plaza() {
       )}
       {panel?.kind === 'object' && (
         <WorldObjectPanel
-          objectName={panel.name}
+          objectType={panel.objectType}
           onClose={() => setPanel(null)}
         />
       )}
