@@ -40,6 +40,9 @@ export default function Plaza() {
 
   const wsRef = useRef<WebSocket | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
+  // Stable ref so handleSendChat doesn't need authPlayer as a dep
+  const authPlayerRef = useRef(authPlayer);
+  useEffect(() => { authPlayerRef.current = authPlayer; }, [authPlayer]);
 
   const { data: plazaStatus } = useGetPlazaStatus({
     query: { refetchInterval: 15000 },
@@ -153,8 +156,23 @@ export default function Plaza() {
 
   const handleSendChat = useCallback(() => {
     const msg = chatInput.trim();
-    if (!msg || wsRef.current?.readyState !== WebSocket.OPEN) return;
-    wsRef.current.send(JSON.stringify({ type: 'chat', message: msg }));
+    if (!msg || !authPlayerRef.current) return;
+
+    // Show own message immediately (optimistic) — triggers the canvas bubble too
+    setChatMessages((prev) => [
+      ...prev.slice(-49),
+      {
+        username: authPlayerRef.current!.username,
+        message: msg,
+        createdAt: new Date().toISOString(),
+      },
+    ]);
+
+    // Send to server; server will NOT echo back to sender to avoid duplicates
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'chat', message: msg }));
+    }
+
     setChatInput('');
   }, [chatInput]);
 

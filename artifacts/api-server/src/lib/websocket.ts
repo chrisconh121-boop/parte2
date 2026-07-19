@@ -148,13 +148,17 @@ export function createWebSocketServer(server: import("http").Server): WebSocketS
           .values({ playerId, message: text })
           .returning();
 
-        broadcast({
-          type: "chat_message",
+        // Exclude sender — client shows their own message optimistically
+        broadcast(
+          {
+            type: "chat_message",
+            playerId,
+            username,
+            message: text,
+            createdAt: saved?.createdAt?.toISOString() ?? new Date().toISOString(),
+          },
           playerId,
-          username,
-          message: text,
-          createdAt: saved?.createdAt?.toISOString() ?? new Date().toISOString(),
-        });
+        );
       }
     });
 
