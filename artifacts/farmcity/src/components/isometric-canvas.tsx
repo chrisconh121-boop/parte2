@@ -222,7 +222,6 @@ function drawCharacter(
   pants = '#4169E1',
   hair  = '#2C1503',
   name: string,
-  bubble?: { text: string; alpha: number } | null,
 ) {
   const S = 3;
   const ox = sx - 8 * S;
@@ -279,67 +278,191 @@ function drawCharacter(
   ctx.fillStyle = '#fff';
   ctx.fillText(name, sx, oy - 8);
 
-  // ── Speech bubble ─────────────────────────────────────────────────────────
-  if (bubble && bubble.alpha > 0.01) {
-    const RAW = bubble.text;
-    // Truncate long messages
-    const txt  = RAW.length > 32 ? RAW.slice(0, 30) + '…' : RAW;
-    const PAD  = 8;
-    const TAIL = 6;
+}
 
-    ctx.save();
-    ctx.globalAlpha = bubble.alpha;
-    ctx.font = 'bold 13px "VT323", monospace';
+// ─── Bubble helpers ───────────────────────────────────────────────────────────
 
-    const textW = ctx.measureText(txt).width;
-    const bw = textW + PAD * 2;
-    const bh = 20;
-    // Position: just above the name tag
-    const bx = sx - bw / 2;
-    const by = oy - 22 - bh - TAIL - 4;
+/** Deterministic accent colour per username */
+const BUBBLE_PALETTE = ['#2980B9','#27AE60','#8E44AD','#E67E22','#C0392B','#16A085','#1A6BA0','#6C3483'];
+function getBubbleColor(username: string): string {
+  let h = 0;
+  for (let i = 0; i < username.length; i++) h = (Math.imul(31, h) + username.charCodeAt(i)) | 0;
+  return BUBBLE_PALETTE[Math.abs(h) % BUBBLE_PALETTE.length];
+}
 
-    // White fill
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(bx, by, bw, bh);
-
-    // Coloured border (shirt colour)
-    ctx.strokeStyle = shirt;
-    ctx.lineWidth = 2;
-    ctx.strokeRect(bx, by, bw, bh);
-
-    // Triangle tail pointing down to name tag
-    ctx.fillStyle = '#fff';
-    ctx.beginPath();
-    ctx.moveTo(sx - TAIL, by + bh);
-    ctx.lineTo(sx + TAIL, by + bh);
-    ctx.lineTo(sx,        by + bh + TAIL);
-    ctx.closePath();
-    ctx.fill();
-
-    // Tail border (only the two slanted edges, so it looks clean)
-    ctx.strokeStyle = shirt;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(sx - TAIL, by + bh);
-    ctx.lineTo(sx,        by + bh + TAIL);
-    ctx.lineTo(sx + TAIL, by + bh);
-    ctx.stroke();
-
-    // Text
-    ctx.fillStyle = '#111';
-    ctx.textAlign = 'center';
-    ctx.fillText(txt, sx, by + bh - 5);
-
-    ctx.restore();
+/** Word-wrap text to fit maxW (in canvas units). Emoji-safe: canvas handles them natively. */
+function wrapText(ctx: CanvasRenderingContext2D, text: string, maxW: number): string[] {
+  const words = text.split(' ');
+  const lines: string[] = [];
+  let cur = '';
+  for (const w of words) {
+    const test = cur ? `${cur} ${w}` : w;
+    if (ctx.measureText(test).width > maxW && cur) { lines.push(cur); cur = w; }
+    else cur = test;
   }
+  if (cur) lines.push(cur);
+  return lines.length ? lines : [''];
+}
+
+/** Rounded-rect path (quadraticCurveTo, works in all browsers) */
+function rrect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  r = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+/**
+ * Modern speech bubble drawn in raw SCREEN coordinates (call after ctx.restore()).
+ *
+ * @param sx      screen X of avatar centre
+ * @param syFeet  screen Y of avatar feet
+ * @param text    message text  (emojis supported natively)
+ * @param username  display name shown in bold at top
+ * @param alpha   0–1 fade
+ * @param scale   0.9–1.0 pop-in
+ * @param accent  accent colour for name label & inner border
+ * @param cw / ch canvas pixel size for edge-clamping
+ */
+function drawBubble(
+  ctx: CanvasRenderingContext2D,
+  sx: number, syFeet: number,
+  text: string, username: string,
+  alpha: number, scale: number,
+  accent: string,
+  cw: number, ch: number,
+): void {
+  // ── Layout ─────────────────────────────────────────────────────────────────
+  const PAD_X  = 12;
+  const PAD_Y  = 9;
+  const R      = 10;          // corner radius
+  const TAIL   = 9;           // tail triangle half-base & height
+  const MAX_W  = Math.min(260, cw - 24);
+  const NAME_S = 14;
+  const MSG_S  = 13;
+  const LINE_H = 17;
+  const GAP    = 4;           // gap between name line and separator
+
+  ctx.save();
+
+  // ── Measure ────────────────────────────────────────────────────────────────
+  ctx.font = `bold ${NAME_S}px "VT323", monospace`;
+  const nameW = ctx.measureText(username).width;
+
+  ctx.font = `${MSG_S}px "VT323", monospace`;
+  const maxCont = Math.max(nameW, Math.min(MAX_W, 200));
+  const lines   = wrapText(ctx, text, maxCont);
+  const maxLineW = Math.max(nameW, ...lines.map(l => ctx.measureText(l).width));
+
+  const bw = Math.min(maxLineW + PAD_X * 2, MAX_W + PAD_X * 2);
+  const bh = PAD_Y + NAME_S + GAP + lines.length * LINE_H + PAD_Y;
+
+  // ── Position (above name-tag; character body ≈ 48 px, nametag ≈ 22 px) ────
+  const tipTargetY = syFeet - 74;          // where tail tip points
+  let bx = sx - bw / 2;
+  let by = tipTargetY - bh - TAIL;
+
+  // Screen-edge clamp
+  bx = Math.max(6, Math.min(cw - bw - 6, bx));
+  by = Math.max(6, by);
+
+  // ── Pop-in transform (centred on bubble) ───────────────────────────────────
+  const bcx = bx + bw / 2;
+  const bcy = by + bh / 2;
+  ctx.translate(bcx, bcy);
+  ctx.scale(scale, scale);
+  ctx.translate(-bcx, -bcy);
+
+  ctx.globalAlpha = alpha;
+
+  // ── Drop shadow ────────────────────────────────────────────────────────────
+  ctx.shadowColor   = 'rgba(0,0,0,0.26)';
+  ctx.shadowBlur    = 9;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 4;
+
+  // ── Body ───────────────────────────────────────────────────────────────────
+  ctx.fillStyle = '#FFFFFF';
+  rrect(ctx, bx, by, bw, bh, R);
+  ctx.fill();
+
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur  = 0;
+  ctx.shadowOffsetY = 0;
+
+  // Outer grey border
+  ctx.strokeStyle = '#BDBDBD';
+  ctx.lineWidth   = 2;
+  rrect(ctx, bx, by, bw, bh, R);
+  ctx.stroke();
+
+  // Inner accent border (3-D pixel feel)
+  ctx.strokeStyle = accent;
+  ctx.lineWidth   = 1;
+  rrect(ctx, bx + 2.5, by + 2.5, bw - 5, bh - 5, Math.max(R - 3, 3));
+  ctx.stroke();
+
+  // ── Tail ───────────────────────────────────────────────────────────────────
+  const tipX = Math.max(bx + R + 4, Math.min(bx + bw - R - 4, sx));
+
+  // White fill (covers bottom border line)
+  ctx.fillStyle = '#FFFFFF';
+  ctx.beginPath();
+  ctx.moveTo(tipX - TAIL, by + bh);
+  ctx.lineTo(tipX + TAIL, by + bh);
+  ctx.lineTo(tipX,        by + bh + TAIL);
+  ctx.closePath();
+  ctx.fill();
+
+  // Tail outline (only the two exposed sides)
+  ctx.strokeStyle = '#BDBDBD';
+  ctx.lineWidth   = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(tipX - TAIL, by + bh - 1);
+  ctx.lineTo(tipX,        by + bh + TAIL);
+  ctx.lineTo(tipX + TAIL, by + bh - 1);
+  ctx.stroke();
+
+  // ── Name (bold, accent colour) ─────────────────────────────────────────────
+  ctx.font         = `bold ${NAME_S}px "VT323", monospace`;
+  ctx.fillStyle    = accent;
+  ctx.textAlign    = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillText(username, bx + PAD_X, by + PAD_Y);
+
+  // Separator line
+  ctx.strokeStyle = '#EBEBEB';
+  ctx.lineWidth   = 1;
+  ctx.beginPath();
+  ctx.moveTo(bx + PAD_X,           by + PAD_Y + NAME_S + GAP);
+  ctx.lineTo(bx + bw - PAD_X,      by + PAD_Y + NAME_S + GAP);
+  ctx.stroke();
+
+  // ── Message lines ──────────────────────────────────────────────────────────
+  ctx.fillStyle = '#222222';
+  ctx.font      = `${MSG_S}px "VT323", monospace`;
+  lines.forEach((line, i) => {
+    ctx.fillText(line, bx + PAD_X, by + PAD_Y + NAME_S + GAP + 2 + i * LINE_H);
+  });
+
+  ctx.restore();
 }
 
 // ─── Bench tiles (non-blocking, clickable) ───────────────────────────────────
 const BENCH_TILES = new Set(['7,10', '13,10', '10,7', '10,13']);
 
 // ─── Component ────────────────────────────────────────────────────────────────
-const BUBBLE_DURATION = 5000; // ms total
-const BUBBLE_FADE_AT  = 3500; // ms — start fading after this
+const BUBBLE_DURATION = 6000; // ms total
+const BUBBLE_FADE_AT  = 4500; // ms before fade starts
+const BUBBLE_POP_MS   = 150;  // pop-in animation duration
 
 interface ChatMsg { username: string; message: string; avatarShirtColor?: string }
 
@@ -369,7 +492,7 @@ export function IsometricCanvas({
   const highlightTimeRef = useRef(0);
 
   // Speech bubbles: username → { text, startTime }
-  const bubblesRef = useRef<Map<string, { text: string; startTime: number }>>(new Map());
+  const bubblesRef = useRef<Map<string, { text: string; startTime: number; color: string }>>(new Map());
 
   // Mirror latest props into refs so the render loop always has fresh data
   const playersRef        = useRef(players);
@@ -392,8 +515,9 @@ export function IsometricCanvas({
     if (!messages || messages.length === 0) return;
     const last = messages[messages.length - 1];
     bubblesRef.current.set(last.username, {
-      text: `${last.username}: ${last.message}`,
+      text: last.message,
       startTime: performance.now(),
+      color: getBubbleColor(last.username),
     });
   }, [messages]);
 
@@ -622,48 +746,64 @@ export function IsometricCanvas({
         entities.push({ depth: bx + by, draw: () => drawBench(ctx, sx, sy + TILE_H / 2) });
       }
 
-      // Helper: compute bubble alpha for a username, returns null if expired
-      const getBubble = (username: string) => {
+      // ── Bubble state helper ──────────────────────────────────────────────────
+      type BubbleState = { text: string; alpha: number; scale: number; color: string };
+      const getBubble = (username: string): BubbleState | null => {
         const b = bubblesRef.current.get(username);
         if (!b) return null;
         const age = now - b.startTime;
-        if (age >= BUBBLE_DURATION) {
-          bubblesRef.current.delete(username);
-          return null;
-        }
+        if (age >= BUBBLE_DURATION) { bubblesRef.current.delete(username); return null; }
         const alpha = age >= BUBBLE_FADE_AT
           ? 1 - (age - BUBBLE_FADE_AT) / (BUBBLE_DURATION - BUBBLE_FADE_AT)
           : 1;
-        return { text: b.text, alpha };
+        const scale = age < BUBBLE_POP_MS ? 0.9 + 0.1 * (age / BUBBLE_POP_MS) : 1;
+        return { text: b.text, alpha, scale, color: b.color };
       };
 
-      // Local player
+      // Bubbles are collected here and drawn AFTER ctx.restore() (screen space)
+      // so they always appear on top and can be screen-edge clamped.
+      type BubbleDraw = BubbleState & { sx: number; sy: number; username: string };
+      const pendingBubbles: BubbleDraw[] = [];
+
+      // ── Local player ─────────────────────────────────────────────────────────
       const la = localAvatarRef.current;
       const localUname = localUsernameRef.current ?? '';
       const { sx: lsx, sy: lsy } = isoToScreen(posRef.current.x, posRef.current.y);
       const localBubble = getBubble(localUname);
+      if (localBubble) {
+        pendingBubbles.push({
+          ...localBubble, username: localUname,
+          sx: lsx - camRef.current.x,
+          sy: lsy + TILE_H / 2 - camRef.current.y + TILE_H * 2,
+        });
+      }
       entities.push({
         depth: posRef.current.x + posRef.current.y,
         draw:  () => drawCharacter(
           ctx, lsx, lsy + TILE_H / 2,
           la?.skinColor, la?.shirtColor, la?.pantsColor, la?.hairColor, 'Tú',
-          localBubble,
         ),
       });
 
-      // Remote players
+      // ── Remote players ───────────────────────────────────────────────────────
       for (const p of Object.values(playersRef.current)) {
         if (p.id === localPlayerId || p.posX == null || p.posY == null) continue;
         const { sx: rx, sy: ry } = isoToScreen(p.posX, p.posY);
         const depth = p.posX + p.posY;
         const pBubble = getBubble(p.username);
+        if (pBubble) {
+          pendingBubbles.push({
+            ...pBubble, username: p.username,
+            sx: rx - camRef.current.x,
+            sy: ry + TILE_H / 2 - camRef.current.y + TILE_H * 2,
+          });
+        }
         entities.push({
           depth,
           draw: () => drawCharacter(
             ctx, rx, ry + TILE_H / 2,
             p.avatar?.skinColor, p.avatar?.shirtColor, p.avatar?.pantsColor, p.avatar?.hairColor,
             p.username,
-            pBubble,
           ),
         });
       }
@@ -671,7 +811,18 @@ export function IsometricCanvas({
       entities.sort((a, b) => a.depth - b.depth);
       for (const e of entities) e.draw();
 
-      ctx.restore();
+      ctx.restore(); // ← end camera transform
+
+      // ── Bubble pass (raw screen coords, always on top) ───────────────────────
+      for (const bd of pendingBubbles) {
+        drawBubble(
+          ctx, bd.sx, bd.sy,
+          bd.text, bd.username,
+          bd.alpha, bd.scale, bd.color,
+          canvas.width, canvas.height,
+        );
+      }
+
       animId = requestAnimationFrame(loop);
     };
 

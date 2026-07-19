@@ -37,6 +37,7 @@ export default function Plaza() {
   const [chatInput, setChatInput] = useState('');
   const [panel, setPanel] = useState<PanelState | null>(null);
   const [connected, setConnected] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
@@ -250,34 +251,63 @@ export default function Plaza() {
 
       {/* Bottom HUD */}
       <div className="absolute bottom-0 left-0 right-0 pointer-events-none">
-        {/* Chat history bubble */}
-        {chatMessages.length > 0 && (
+
+        {/* Chat history — slide-up panel, hidden by default */}
+        {chatOpen && (
           <div
-            className="mx-2 mb-1 overflow-y-auto px-2 py-1 flex flex-col gap-0.5 pointer-events-auto"
+            className="mx-0 overflow-y-auto px-3 py-2 flex flex-col gap-1 pointer-events-auto"
             style={{
-              background: 'rgba(0,0,0,0.65)',
-              border: '2px solid #3D2010',
-              borderBottom: 'none',
-              maxHeight: 120,
+              background: 'rgba(10,10,10,0.88)',
+              borderTop: '2px solid #3D2010',
+              maxHeight: '35vh',
             }}
           >
-            {chatMessages.map((m, i) => (
-              <p key={i} className="font-['VT323'] text-sm leading-tight break-words">
-                <span style={{ color: '#FFD54F' }}>{m.username}: </span>
-                <span style={{ color: '#fff' }}>{m.message}</span>
-              </p>
-            ))}
+            {chatMessages.length === 0
+              ? <p className="font-['VT323'] text-sm" style={{ color: 'rgba(255,255,255,0.4)' }}>Sin mensajes aún…</p>
+              : chatMessages.map((m, i) => (
+                <p key={i} className="font-['VT323'] text-sm leading-tight break-words">
+                  <span style={{ color: '#FFD54F' }}>{m.username}: </span>
+                  <span style={{ color: '#ddd' }}>{m.message}</span>
+                </p>
+              ))
+            }
             <div ref={chatEndRef} />
           </div>
         )}
 
         {/* Chat input row */}
         <div
-          className="flex items-center gap-0 mx-0 pointer-events-auto"
-          style={{ background: 'rgba(20,20,20,0.92)', borderTop: '3px solid #3D2010' }}
+          className="flex items-center gap-0 pointer-events-auto"
+          style={{ background: 'rgba(18,18,18,0.95)', borderTop: '3px solid #3D2010' }}
         >
+          {/* History toggle */}
+          <button
+            onClick={() => setChatOpen(v => !v)}
+            className="flex items-center justify-center flex-shrink-0 transition-opacity active:scale-95"
+            style={{
+              width: 48, height: 48,
+              background: chatOpen ? 'rgba(255,255,255,0.12)' : 'transparent',
+              border: 'none',
+              borderRight: '1px solid rgba(255,255,255,0.08)',
+              fontSize: 18,
+              position: 'relative',
+            }}
+            title="Historial de chat"
+          >
+            💬
+            {/* Unread badge — shows count when history is closed */}
+            {!chatOpen && chatMessages.length > 0 && (
+              <span
+                className="absolute top-1 right-1 font-['VT323'] text-xs leading-none px-1"
+                style={{ background: '#E74C3C', color: '#fff', borderRadius: 2, minWidth: 14, textAlign: 'center' }}
+              >
+                {chatMessages.length > 99 ? '99' : chatMessages.length}
+              </span>
+            )}
+          </button>
+
+          {/* Text input */}
           <div className="flex items-center flex-1 px-3 py-2 gap-2">
-            <span className="text-lg select-none">💬</span>
             <input
               className="flex-1 bg-transparent font-['VT323'] text-base focus:outline-none"
               style={{ color: '#fff' }}
@@ -288,18 +318,18 @@ export default function Plaza() {
               maxLength={200}
             />
           </div>
+
+          {/* Send */}
           <button
             onClick={handleSendChat}
-            className="flex items-center justify-center transition-opacity hover:opacity-80 active:scale-95"
+            className="flex items-center justify-center flex-shrink-0 transition-opacity hover:opacity-80 active:scale-95"
             style={{
+              width: 48, height: 48,
               background: '#2ECC71',
-              width: 48,
-              height: 48,
               border: 'none',
-              borderLeft: '2px solid rgba(0,0,0,0.4)',
+              borderLeft: '2px solid rgba(0,0,0,0.3)',
               color: '#fff',
               fontSize: 20,
-              flexShrink: 0,
             }}
           >
             ▶
