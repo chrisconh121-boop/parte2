@@ -1,0 +1,3 @@
+- [FarmCity auth token getter](farmcity-auth-token.md) — setAuthTokenGetter must read localStorage directly, never close over React state (race condition fix)
+- [FarmCity isometric canvas](farmcity-isometric-canvas.md) — all-refs architecture; A* with OBSTACLES set; screenToIso with camera-offset correction
+- [FarmCity stack](farmcity-stack.md) — monorepo structure, key deps, DB schema tables, WebSocket protocol summary

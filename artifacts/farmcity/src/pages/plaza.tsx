@@ -1,0 +1,300 @@
+import { useEffect, useRef, useState, useCallback } from 'react';
+import { useLocation } from 'wouter';
+import { useAuth } from '@/contexts/auth-context';
+import { IsometricCanvas } from '@/components/isometric-canvas';
+import { OwnAvatarPanel } from '@/components/panels/own-avatar-panel';
+import { OtherPlayerPanel } from '@/components/panels/other-player-panel';
+import { WorldObjectPanel } from '@/components/panels/world-object-panel';
+import { useGetPlazaStatus } from '@workspace/api-client-react';
+import type { Avatar, PlayerSummary } from '@workspace/api-client-react';
+
+interface WsPlayer {
+  id: number;
+  username: string;
+  posX: number;
+  posY: number;
+  avatar?: Avatar;
+}
+
+interface ChatEntry {
+  username: string;
+  message: string;
+  createdAt: string;
+}
+
+type PanelState =
+  | { kind: 'self' }
+  | { kind: 'player'; player: WsPlayer }
+  | { kind: 'object'; name: string };
+
+export default function Plaza() {
+  const { token, player: authPlayer, logout } = useAuth();
+  const [, setLocation] = useLocation();
+
+  const [remotePlayers, setRemotePlayers] = useState<Record<number, WsPlayer>>({});
+  const [chatMessages, setChatMessages] = useState<ChatEntry[]>([]);
+  const [chatInput, setChatInput] = useState('');
+  const [panel, setPanel] = useState<PanelState | null>(null);
+  const [connected, setConnected] = useState(false);
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const chatEndRef = useRef<HTMLDivElement>(null);
+
+  const { data: plazaStatus } = useGetPlazaStatus({
+    query: { refetchInterval: 15000 },
+  });
+
+  // Redirect if not logged in
+  useEffect(() => {
+    if (!token) setLocation('/');
+  }, [token, setLocation]);
+
+  // WebSocket connection
+  useEffect(() => {
+    if (!token) return;
+
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${proto}//${window.location.host}/ws?token=${encodeURIComponent(token)}`;
+    const ws = new WebSocket(wsUrl);
+    wsRef.current = ws;
+
+    ws.onopen = () => setConnected(true);
+
+    ws.onclose = () => {
+      setConnected(false);
+      setRemotePlayers({});
+    };
+
+    ws.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data as string) as Record<string, unknown>;
+        const type = msg.type as string;
+
+        switch (type) {
+          case 'players_update': {
+            const players = msg.players as WsPlayer[];
+            setRemotePlayers((prev) => {
+              const next = { ...prev };
+              for (const p of players) next[p.id] = { ...next[p.id], ...p };
+              return next;
+            });
+            break;
+          }
+          case 'player_joined': {
+            const p = msg.player as WsPlayer;
+            setRemotePlayers((prev) => ({ ...prev, [p.id]: p }));
+            break;
+          }
+          case 'player_moved': {
+            const { playerId, posX, posY } = msg as {
+              type: string;
+              playerId: number;
+              posX: number;
+              posY: number;
+            };
+            setRemotePlayers((prev) =>
+              prev[playerId]
+                ? { ...prev, [playerId]: { ...prev[playerId], posX, posY } }
+                : prev,
+            );
+            // Also update panel if this player is being viewed
+            setPanel((p) =>
+              p?.kind === 'player' && p.player.id === playerId
+                ? { ...p, player: { ...p.player, posX, posY } }
+                : p,
+            );
+            break;
+          }
+          case 'chat_message': {
+            const { username, message, createdAt } = msg as {
+              type: string;
+              username: string;
+              message: string;
+              createdAt: string;
+            };
+            setChatMessages((prev) => [...prev.slice(-49), { username, message, createdAt }]);
+            break;
+          }
+          case 'player_left': {
+            const { playerId } = msg as { type: string; playerId: number };
+            setRemotePlayers((prev) => {
+              const next = { ...prev };
+              delete next[playerId];
+              return next;
+            });
+            setPanel((p) => (p?.kind === 'player' && p.player.id === playerId ? null : p));
+            break;
+          }
+        }
+      } catch {
+        /* ignore parse errors */
+      }
+    };
+
+    ws.onerror = () => setConnected(false);
+
+    return () => {
+      ws.close();
+      wsRef.current = null;
+    };
+  }, [token]);
+
+  // Auto-scroll chat
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [chatMessages]);
+
+  const handleMove = useCallback((posX: number, posY: number) => {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'move', posX, posY }));
+    }
+  }, []);
+
+  const handleSendChat = useCallback(() => {
+    const msg = chatInput.trim();
+    if (!msg || wsRef.current?.readyState !== WebSocket.OPEN) return;
+    wsRef.current.send(JSON.stringify({ type: 'chat', message: msg }));
+    setChatInput('');
+  }, [chatInput]);
+
+  if (!authPlayer) return null;
+
+  // Shape remote players for the canvas
+  const canvasPlayers = remotePlayers as unknown as Record<
+    number,
+    PlayerSummary & { posX: number; posY: number }
+  >;
+
+  return (
+    <div className="fixed inset-0 overflow-hidden" style={{ background: '#2A5022' }}>
+      {/* Full-screen canvas */}
+      <div className="absolute inset-0">
+        <IsometricCanvas
+          localPlayerId={authPlayer.id}
+          localAvatar={authPlayer.avatar as Avatar | undefined}
+          localUsername={authPlayer.username}
+          players={canvasPlayers}
+          messages={chatMessages}
+          onMove={handleMove}
+          onClickSelf={() => setPanel({ kind: 'self' })}
+          onClickPlayer={(p) => setPanel({ kind: 'player', player: p as WsPlayer })}
+          onClickObject={(name) => setPanel({ kind: 'object', name })}
+        />
+      </div>
+
+      {/* Top HUD */}
+      <div className="absolute top-0 left-0 right-0 flex items-center justify-between px-3 py-2 pointer-events-none">
+        <div className="flex items-center gap-2">
+          <span
+            className="font-['VT323'] text-2xl text-yellow-300"
+            style={{ textShadow: '2px 2px 0 #1A3A12' }}
+          >
+            🌾 FarmCity
+          </span>
+          <span
+            className="font-['VT323'] text-xs px-2 py-0.5"
+            style={{
+              background: connected ? 'rgba(46,204,113,0.85)' : 'rgba(231,76,60,0.85)',
+              color: '#fff',
+              border: '1px solid rgba(0,0,0,0.3)',
+            }}
+          >
+            {connected ? '● En línea' : '● Reconectando...'}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2 pointer-events-auto">
+          {plazaStatus && (
+            <span
+              className="font-['VT323'] text-sm text-green-200"
+              style={{ textShadow: '1px 1px 0 #1A3A12' }}
+            >
+              👥 {plazaStatus.onlineCount}
+            </span>
+          )}
+          <button
+            className="font-['VT323'] text-sm px-2 py-1 transition-colors hover:opacity-80"
+            style={{
+              background: 'rgba(61,32,16,0.85)',
+              color: '#FFF8E7',
+              border: '2px solid #7A4F1E',
+            }}
+            onClick={() => {
+              logout();
+              setLocation('/');
+            }}
+          >
+            Salir
+          </button>
+        </div>
+      </div>
+
+      {/* Chat */}
+      <div className="absolute bottom-3 left-3 w-72 flex flex-col gap-1">
+        {chatMessages.length > 0 && (
+          <div
+            className="overflow-y-auto px-2 py-1 flex flex-col gap-0.5"
+            style={{
+              background: 'rgba(0,0,0,0.6)',
+              border: '2px solid #7A4F1E',
+              maxHeight: 150,
+            }}
+          >
+            {chatMessages.map((m, i) => (
+              <p key={i} className="font-['VT323'] text-sm leading-tight break-words">
+                <span style={{ color: '#FFD54F' }}>{m.username}: </span>
+                <span style={{ color: '#fff' }}>{m.message}</span>
+              </p>
+            ))}
+            <div ref={chatEndRef} />
+          </div>
+        )}
+        <div className="flex gap-1">
+          <input
+            className="flex-1 px-2 py-1 font-['VT323'] text-sm focus:outline-none"
+            style={{
+              background: 'rgba(0,0,0,0.75)',
+              color: '#fff',
+              border: '2px solid #7A4F1E',
+            }}
+            placeholder="Escribe un mensaje..."
+            value={chatInput}
+            onChange={(e) => setChatInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleSendChat();
+            }}
+            maxLength={200}
+          />
+          <button
+            className="px-3 py-1 font-['VT323'] text-sm transition-opacity hover:opacity-80"
+            style={{ background: '#7A4F1E', color: '#fff', border: '2px solid #3D2010' }}
+            onClick={handleSendChat}
+          >
+            ▶
+          </button>
+        </div>
+      </div>
+
+      {/* Panels */}
+      {panel?.kind === 'self' && authPlayer.avatar && (
+        <OwnAvatarPanel
+          username={authPlayer.username}
+          avatar={authPlayer.avatar as Avatar}
+          onClose={() => setPanel(null)}
+        />
+      )}
+      {panel?.kind === 'player' && (
+        <OtherPlayerPanel
+          player={panel.player as unknown as PlayerSummary}
+          onClose={() => setPanel(null)}
+        />
+      )}
+      {panel?.kind === 'object' && (
+        <WorldObjectPanel
+          objectName={panel.name}
+          onClose={() => setPanel(null)}
+        />
+      )}
+    </div>
+  );
+}
