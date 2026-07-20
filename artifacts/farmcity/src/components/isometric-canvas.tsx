@@ -763,7 +763,10 @@ export function IsometricCanvas({
     const onKey = (e: KeyboardEvent) => {
       const dir = DIRS[e.key];
       if (!dir) return;
-      if (e.key.startsWith('Arrow')) e.preventDefault();
+      // Don't hijack keys when the user is typing in an input or textarea
+      const tag = (document.activeElement as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      e.preventDefault(); // prevent WASD from typing into any field & arrow keys from scrolling
 
       const cx = Math.round(posRef.current.x);
       const cy = Math.round(posRef.current.y);
