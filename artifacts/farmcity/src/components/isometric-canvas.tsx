@@ -4,6 +4,7 @@ import { PlayerSummary, Avatar } from '@workspace/api-client-react';
 // ─── Constants ───────────────────────────────────────────────────────────────
 const TILE_W = 64;
 const TILE_H = 32;
+const WALL_H = 110;     // wall height in pixels
 const MAP_SIZE = 20;
 const WALK_SPEED = 5;   // tiles / second
 const CAM_LERP  = 6;    // camera smoothing factor
@@ -322,31 +323,104 @@ function drawTile(
   }
   ctx.fill();
 
-  // Subtle border
-  ctx.strokeStyle = 'rgba(0,0,0,0.10)';
-  ctx.lineWidth = 0.5;
+  // 1 px crisp pixel-art grid line
+  ctx.strokeStyle = 'rgba(0,0,0,0.28)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+}
+
+// ─── Isometric wall panels ────────────────────────────────────────────────────
+// Left wall: panels along the LEFT edge of the room (col=0, row r = 0..N-1).
+// Each panel is the left face of a raised wall block — a parallelogram going
+// straight up from the tile's top & left vertices.
+function drawLeftWallPanel(ctx: CanvasRenderingContext2D, r: number) {
+  // Tile (col=0, row=r) top vertex in world space
+  const sx = -r * (TILE_W / 2);
+  const sy =  r * (TILE_H / 2);
+
+  // Four corners of the wall panel
+  const brX = sx,              brY = sy;                    // tile top
+  const blX = sx - TILE_W / 2, blY = sy + TILE_H / 2;      // tile left vertex
+  const tlX = blX,             tlY = blY - WALL_H;          // straight up
+  const trX = brX,             trY = brY - WALL_H;
+
+  // Main face — lighter (lit side)
+  ctx.beginPath();
+  ctx.moveTo(tlX, tlY);
+  ctx.lineTo(trX, trY);
+  ctx.lineTo(brX, brY);
+  ctx.lineTo(blX, blY);
+  ctx.closePath();
+  ctx.fillStyle = '#B8CCDC';
+  ctx.fill();
+
+  // 1 px pixel-art outline
+  ctx.strokeStyle = '#4A6070';
+  ctx.lineWidth = 1;
   ctx.stroke();
 
-  // Thin 3-D left/right faces for depth perception
-  const d = 5;
-  // Right face
+  // Bright top edge (highest-lit edge of the wall)
+  ctx.strokeStyle = '#D8ECF8';
+  ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.moveTo(sx,              sy + TILE_H);
-  ctx.lineTo(sx + TILE_W / 2, sy + TILE_H / 2);
-  ctx.lineTo(sx + TILE_W / 2, sy + TILE_H / 2 + d);
-  ctx.lineTo(sx,              sy + TILE_H + d);
-  ctx.closePath();
-  ctx.fillStyle = 'rgba(0,0,0,0.10)';
-  ctx.fill();
-  // Left face
+  ctx.moveTo(tlX, tlY);
+  ctx.lineTo(trX, trY);
+  ctx.stroke();
+
+  // Subtle horizontal lines for wall texture (pixel-art planks / tiles)
+  ctx.strokeStyle = 'rgba(74,96,112,0.20)';
+  ctx.lineWidth = 1;
+  const steps = Math.floor(WALL_H / 18);
+  for (let i = 1; i < steps; i++) {
+    const f = i / steps;
+    ctx.beginPath();
+    ctx.moveTo(blX, blY - WALL_H * f);
+    ctx.lineTo(brX, brY - WALL_H * f);
+    ctx.stroke();
+  }
+}
+
+// Right wall: panels along the RIGHT edge of the room (row=0, col c = 0..N-1).
+function drawRightWallPanel(ctx: CanvasRenderingContext2D, c: number) {
+  const sx = c * (TILE_W / 2);
+  const sy = c * (TILE_H / 2);
+
+  const blX = sx,              blY = sy;                    // tile top
+  const brX = sx + TILE_W / 2, brY = sy + TILE_H / 2;      // tile right vertex
+  const tlX = blX,             tlY = blY - WALL_H;
+  const trX = brX,             trY = brY - WALL_H;
+
+  // Main face — darker (shadow side)
   ctx.beginPath();
-  ctx.moveTo(sx,              sy + TILE_H);
-  ctx.lineTo(sx - TILE_W / 2, sy + TILE_H / 2);
-  ctx.lineTo(sx - TILE_W / 2, sy + TILE_H / 2 + d);
-  ctx.lineTo(sx,              sy + TILE_H + d);
+  ctx.moveTo(tlX, tlY);
+  ctx.lineTo(trX, trY);
+  ctx.lineTo(brX, brY);
+  ctx.lineTo(blX, blY);
   ctx.closePath();
-  ctx.fillStyle = 'rgba(0,0,0,0.18)';
+  ctx.fillStyle = '#8AAFC4';
   ctx.fill();
+
+  ctx.strokeStyle = '#4A6070';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.strokeStyle = '#A8C8DE';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(tlX, tlY);
+  ctx.lineTo(trX, trY);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(74,96,112,0.18)';
+  ctx.lineWidth = 1;
+  const steps = Math.floor(WALL_H / 18);
+  for (let i = 1; i < steps; i++) {
+    const f = i / steps;
+    ctx.beginPath();
+    ctx.moveTo(blX, blY - WALL_H * f);
+    ctx.lineTo(brX, brY - WALL_H * f);
+    ctx.stroke();
+  }
 }
 
 function drawTree(ctx: CanvasRenderingContext2D, sx: number, sy: number) {
@@ -842,11 +916,20 @@ export function IsometricCanvas({
       camRef.current.y += (tcy - camRef.current.y) * lerp;
 
       // ── Clear ────────────────────────────────────────────────────────────
-      ctx.fillStyle = '#5FA8C8';
+      // Dark void — areas outside the room boundary (like Habbo)
+      ctx.fillStyle = '#1E2433';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
       ctx.save();
-      ctx.translate(-camRef.current.x, -camRef.current.y + TILE_H * 2);
+      // Disable anti-aliasing for crisp pixel-art rendering
+      ctx.imageSmoothingEnabled = false;
+      // Extra vertical headroom so walls are visible above tile (0,0)
+      ctx.translate(-camRef.current.x, -camRef.current.y + WALL_H + TILE_H);
+
+      // ── Left wall (col=0, rows 0→N-1) ────────────────────────────────────
+      for (let r = 0; r < MAP_SIZE; r++) drawLeftWallPanel(ctx, r);
+      // ── Right wall (row=0, cols 0→N-1) ───────────────────────────────────
+      for (let c = 0; c < MAP_SIZE; c++) drawRightWallPanel(ctx, c);
 
       const highlightAge = (now - highlightTimeRef.current) / 1000;
       const targetTile   = targetTileRef.current;
