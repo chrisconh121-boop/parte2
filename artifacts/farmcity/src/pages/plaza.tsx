@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import { useLocation } from 'wouter';
 import { useAuth } from '@/contexts/auth-context';
 import { IsometricCanvas } from '@/components/isometric-canvas';
+import type { LocalAction } from '@/components/isometric-canvas';
 import { OwnAvatarPanel } from '@/components/panels/own-avatar-panel';
 import { OtherPlayerPanel } from '@/components/panels/other-player-panel';
 import { WorldObjectPanel } from '@/components/panels/world-object-panel';
@@ -44,6 +45,10 @@ export default function Plaza() {
   // Stable ref so handleSendChat doesn't need authPlayer as a dep
   const authPlayerRef = useRef(authPlayer);
   useEffect(() => { authPlayerRef.current = authPlayer; }, [authPlayer]);
+
+  // Canvas action refs — mutated in place so the render loop reads them without re-renders
+  const localActionRef = useRef<LocalAction>({ emote: null, anim: null });
+  const canvasElemRef  = useRef<HTMLCanvasElement | null>(null);
 
   const { data: plazaStatus } = useGetPlazaStatus({
     query: { refetchInterval: 15000 },
@@ -155,6 +160,53 @@ export default function Plaza() {
     }
   }, []);
 
+  const handlePlayerAction = useCallback((action: string, payload?: string) => {
+    const now = performance.now();
+    switch (action) {
+      case 'change-costume':
+        setLocation('/avatar');
+        break;
+      case 'dance':
+        localActionRef.current = { ...localActionRef.current, anim: { type: 'dance', until: now + 8000 } };
+        break;
+      case 'dig':
+        localActionRef.current = { ...localActionRef.current, anim: { type: 'dig', until: now + 8000 } };
+        break;
+      case 'fish':
+        localActionRef.current = { ...localActionRef.current, anim: { type: 'fish', until: now + 10000 } };
+        break;
+      case 'axe':
+        localActionRef.current = { ...localActionRef.current, anim: { type: 'axe', until: now + 8000 } };
+        break;
+      case 'sit':
+        localActionRef.current = { ...localActionRef.current, anim: { type: 'sit', until: now + 60000 } };
+        break;
+      case 'standup':
+        localActionRef.current = { ...localActionRef.current, anim: null };
+        break;
+      case 'emote':
+        if (payload) {
+          localActionRef.current = { ...localActionRef.current, emote: { emoji: payload, until: now + 3000 } };
+        }
+        break;
+      case 'photo':
+        if (canvasElemRef.current) {
+          try {
+            const url = canvasElemRef.current.toDataURL('image/png');
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `farmcity-${Date.now()}.png`;
+            a.click();
+          } catch {
+            // cross-origin canvas restriction — silently ignore
+          }
+        }
+        break;
+      default:
+        break;
+    }
+  }, [setLocation]);
+
   const handleSendChat = useCallback(() => {
     const msg = chatInput.trim();
     if (!msg || !authPlayerRef.current) return;
@@ -195,10 +247,12 @@ export default function Plaza() {
           localUsername={authPlayer.username}
           players={canvasPlayers}
           messages={chatMessages}
+          localActionRef={localActionRef}
           onMove={handleMove}
           onClickSelf={() => setPanel({ kind: 'self' })}
           onClickPlayer={(p) => setPanel({ kind: 'player', player: p as WsPlayer })}
           onClickObject={(type) => setPanel({ kind: 'object', objectType: type as WorldObjectType })}
+          onCanvasMount={(el) => { canvasElemRef.current = el; }}
         />
       </div>
 
@@ -381,6 +435,7 @@ export default function Plaza() {
           username={authPlayer.username}
           avatar={authPlayer.avatar as Avatar}
           onClose={() => setPanel(null)}
+          onAction={handlePlayerAction}
         />
       )}
       {panel?.kind === 'player' && (

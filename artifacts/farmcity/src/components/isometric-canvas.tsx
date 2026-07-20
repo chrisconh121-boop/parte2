@@ -8,6 +8,185 @@ const MAP_SIZE = 20;
 const WALK_SPEED = 5;   // tiles / second
 const CAM_LERP  = 6;    // camera smoothing factor
 
+// ─── Sprite system ───────────────────────────────────────────────────────────
+const SPRITE_FW    = 460;   // raw frame width (px)
+const SPRITE_FH    = 460;   // raw frame height (px)
+const CHAR_SCALE   = 0.20;  // final display scale
+// foot anchor within the raw 460px frame (px from top)
+const SPRITE_FOOT_Y = 430;
+
+/** Sprite row → isometric direction */
+// Row 0=South (front), 1=SE, 2=East (side), 3=NE, 4=North (back)
+// Rows 1-3 are mirrored for SW, West, NW
+
+/** Grid velocity (dx, dy) → sprite row + whether to flip horizontally */
+function getDirFromVel(dx: number, dy: number): { row: number; flip: boolean } {
+  // In isometric space: screen_x = (gx-gy), screen_y = (gx+gy)
+  // So moving +gx → SE on screen, +gy → SW on screen
+  if (dx > 0  && dy === 0) return { row: 1, flip: false };   // +x  → SE
+  if (dx < 0  && dy === 0) return { row: 1, flip: true  };   // -x  → NW (mirror SE)
+  if (dx === 0 && dy > 0 ) return { row: 1, flip: true  };   // +y  → SW (mirror SE)
+  if (dx === 0 && dy < 0 ) return { row: 1, flip: false };   // -y  → NE
+  if (dx > 0  && dy < 0 ) return { row: 2, flip: false };   //  E
+  if (dx < 0  && dy > 0 ) return { row: 2, flip: true  };   //  W
+  if (dx > 0  && dy > 0 ) return { row: 0, flip: false };   //  S
+  if (dx < 0  && dy < 0 ) return { row: 4, flip: false };   //  N
+  return { row: 0, flip: false };
+}
+
+/** Animation definitions */
+const ANIM_DEFS: Record<string, {
+  sheet: string;
+  frames: number;
+  fps: number;
+  loop: boolean;
+  nextAnim?: string;
+  frameOffset?: number;   // start frame within the sheet row
+}> = {
+  idle:     { sheet: 'idle',    frames: 8, fps: 6,  loop: true  },
+  walk:     { sheet: 'walk',    frames: 6, fps: 10, loop: true  },
+  run:      { sheet: 'run',     frames: 4, fps: 12, loop: true  },
+  sit:      { sheet: 'sit',     frames: 4, fps: 6,  loop: false, nextAnim: 'sit_loop' },
+  sit_loop: { sheet: 'sit',     frames: 1, fps: 1,  loop: true,  frameOffset: 3 }, // hold last sit frame
+  getup:    { sheet: 'getup',   frames: 4, fps: 6,  loop: false, nextAnim: 'idle' },
+  dig:      { sheet: 'dig',     frames: 6, fps: 8,  loop: true  },
+  fish:     { sheet: 'fish',    frames: 6, fps: 6,  loop: true  },
+  swing:    { sheet: 'swing',   frames: 6, fps: 8,  loop: true  },
+  interact: { sheet: 'interact',frames: 3, fps: 6,  loop: false, nextAnim: 'idle' },
+};
+
+const SHEET_URLS: Record<string, string> = {
+  idle:    `${import.meta.env.BASE_URL}sprites/Character0_Idle.png`,
+  walk:    `${import.meta.env.BASE_URL}sprites/Character0_Walk.png`,
+  run:     `${import.meta.env.BASE_URL}sprites/Character0_Run.png`,
+  sit:     `${import.meta.env.BASE_URL}sprites/Character0_Sit.png`,
+  getup:   `${import.meta.env.BASE_URL}sprites/Character0_GetUp.png`,
+  dig:     `${import.meta.env.BASE_URL}sprites/Character0_Dig.png`,
+  fish:    `${import.meta.env.BASE_URL}sprites/Character0_Fish.png`,
+  swing:   `${import.meta.env.BASE_URL}sprites/Character0_Swing.png`,
+  interact:`${import.meta.env.BASE_URL}sprites/Character0_Interact.png`,
+};
+
+/** Module-level sprite cache (persists across re-mounts) */
+const spriteCache = new Map<string, HTMLImageElement>();
+function loadSprites(): void {
+  for (const [key, url] of Object.entries(SHEET_URLS)) {
+    if (spriteCache.has(key)) continue;
+    const img = new Image();
+    img.src = url;
+    spriteCache.set(key, img);
+  }
+}
+
+/** Per-character animation state (stored in a ref-map keyed by player id) */
+interface CharAnimState {
+  animKey: string;
+  frame: number;
+  lastFrameMs: number;
+  row: number;       // sprite sheet row (0-4)
+  flip: boolean;     // mirror horizontally
+}
+
+function makeIdleState(): CharAnimState {
+  return { animKey: 'idle', frame: 0, lastFrameMs: 0, row: 0, flip: false };
+}
+
+function advanceAnim(state: CharAnimState, now: number): CharAnimState {
+  const def = ANIM_DEFS[state.animKey];
+  if (!def) return state;
+  const msPerFrame = 1000 / def.fps;
+  if (now - state.lastFrameMs < msPerFrame) return state;
+
+  const nextFrame = state.frame + 1;
+  if (nextFrame >= def.frames) {
+    if (def.loop) {
+      return { ...state, frame: 0, lastFrameMs: now };
+    } else if (def.nextAnim) {
+      return { ...state, animKey: def.nextAnim, frame: 0, lastFrameMs: now };
+    } else {
+      return { ...state, frame: def.frames - 1 }; // hold last frame
+    }
+  }
+  return { ...state, frame: nextFrame, lastFrameMs: now };
+}
+
+/** Determine the correct animation key for the local player each frame */
+function determineLocalAnim(
+  isMoving: boolean,
+  now: number,
+  actionType: string | null,
+  actionUntil: number,
+  prevAnimKey: string,
+): string {
+  const actionActive = actionType !== null && now < actionUntil;
+
+  if (actionActive) {
+    switch (actionType) {
+      case 'sit':
+        // Keep sit/sit_loop as-is; only transition in if we weren't already in one
+        if (prevAnimKey === 'sit' || prevAnimKey === 'sit_loop') return prevAnimKey;
+        return 'sit';
+      case 'dance': return 'swing';
+      case 'dig':   return 'dig';
+      case 'fish':  return 'fish';
+      case 'axe':   return 'swing';
+      case 'interact': return 'interact';
+      default:      return 'swing';
+    }
+  }
+
+  // Action expired / none
+  if (prevAnimKey === 'sit_loop' || prevAnimKey === 'sit') return 'getup';
+  if (prevAnimKey === 'getup') return 'getup'; // let advanceAnim transition → idle
+  if (isMoving) return 'walk';
+  return 'idle';
+}
+
+/** Draw a character using the sprite sheet system */
+function drawSpriteCharacter(
+  ctx: CanvasRenderingContext2D,
+  sx: number,          // feet center X (in camera space)
+  sy: number,          // feet Y (in camera space)
+  state: CharAnimState,
+  name: string,
+): void {
+  const def = ANIM_DEFS[state.animKey];
+  if (!def) return;
+  const img = spriteCache.get(def.sheet);
+  if (!img || !img.complete || img.naturalWidth === 0) return; // still loading
+
+  const frameOffset = def.frameOffset ?? 0;
+  const srcX = (state.frame + frameOffset) * SPRITE_FW;
+  const srcY = state.row * SPRITE_FH;
+  const dw   = SPRITE_FW * CHAR_SCALE;
+  const dh   = SPRITE_FH * CHAR_SCALE;
+  const dx   = sx - dw / 2;
+  const dy   = sy - SPRITE_FOOT_Y * CHAR_SCALE;
+
+  ctx.save();
+  if (state.flip) {
+    // Flip horizontally around the character centre
+    ctx.translate(sx, 0);
+    ctx.scale(-1, 1);
+    ctx.translate(-sx, 0);
+  }
+  ctx.drawImage(img, srcX, srcY, SPRITE_FW, SPRITE_FH, dx, dy, dw, dh);
+  ctx.restore();
+
+  // Name tag above head (head top ≈ y=50 in raw frame)
+  const headTopY = dy + 50 * CHAR_SCALE;
+  ctx.save();
+  ctx.font = 'bold 12px "VT323", monospace';
+  ctx.textAlign    = 'center';
+  ctx.textBaseline = 'bottom';
+  const tw = ctx.measureText(name).width;
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.fillRect(sx - tw / 2 - 4, headTopY - 16, tw + 8, 16);
+  ctx.fillStyle = '#fff';
+  ctx.fillText(name, sx, headTopY);
+  ctx.restore();
+}
+
 // ─── Coordinate helpers ───────────────────────────────────────────────────────
 function isoToScreen(x: number, y: number) {
   return {
@@ -214,71 +393,6 @@ function drawBench(ctx: CanvasRenderingContext2D, sx: number, sy: number) {
   ctx.fillRect(sx + 9,  sy - 2, 5, 8);
 }
 
-function drawCharacter(
-  ctx: CanvasRenderingContext2D,
-  sx: number, sy: number,
-  skin  = '#FDDBB4',
-  shirt = '#3CB371',
-  pants = '#4169E1',
-  hair  = '#2C1503',
-  name: string,
-) {
-  const S = 3;
-  const ox = sx - 8 * S;
-  const oy = sy - 16 * S;
-
-  // Shadow
-  ctx.fillStyle = 'rgba(0,0,0,0.22)';
-  ctx.beginPath(); ctx.ellipse(sx, sy, 11, 5, 0, 0, Math.PI * 2); ctx.fill();
-
-  // Shoes
-  ctx.fillStyle = '#2A2A2A';
-  ctx.fillRect(ox + 5*S, oy + 14*S, 2*S, S);
-  ctx.fillRect(ox + 9*S, oy + 14*S, 2*S, S);
-
-  // Pants
-  ctx.fillStyle = pants;
-  ctx.fillRect(ox + 5*S, oy + 10*S, 3*S, 5*S);
-  ctx.fillRect(ox + 8*S, oy + 10*S, 3*S, 5*S);
-
-  // Shirt / body
-  ctx.fillStyle = shirt;
-  ctx.fillRect(ox + 4*S, oy + 6*S, 8*S, 5*S);
-
-  // Arms
-  ctx.fillRect(ox + 2*S, oy + 6*S, 2*S, 4*S);
-  ctx.fillRect(ox + 12*S,oy + 6*S, 2*S, 4*S);
-
-  // Hands
-  ctx.fillStyle = skin;
-  ctx.fillRect(ox + 2*S, oy + 10*S, 2*S, S);
-  ctx.fillRect(ox + 12*S,oy + 10*S, 2*S, S);
-
-  // Neck + head
-  ctx.fillRect(ox + 7*S, oy + 5*S, 2*S, S);
-  ctx.fillRect(ox + 5*S, oy +   S, 6*S, 5*S);
-
-  // Hair
-  ctx.fillStyle = hair;
-  ctx.fillRect(ox + 5*S, oy +   S, 6*S, 2*S);
-  ctx.fillRect(ox + 5*S, oy +   S,   S, 3*S);
-  ctx.fillRect(ox + 11*S,oy +   S,   S, 2*S);
-
-  // Eyes
-  ctx.fillStyle = '#111';
-  ctx.fillRect(ox + 6*S, oy + 3*S, S, S);
-  ctx.fillRect(ox + 9*S, oy + 3*S, S, S);
-
-  // Name tag
-  ctx.font = 'bold 13px "VT323", monospace';
-  ctx.textAlign = 'center';
-  const tw = ctx.measureText(name).width;
-  ctx.fillStyle = 'rgba(0,0,0,0.58)';
-  ctx.fillRect(sx - tw / 2 - 3, oy - 22, tw + 6, 18);
-  ctx.fillStyle = '#fff';
-  ctx.fillText(name, sx, oy - 8);
-
-}
 
 // ─── Bubble helpers ───────────────────────────────────────────────────────────
 
@@ -466,21 +580,32 @@ const BUBBLE_POP_MS   = 150;  // pop-in animation duration
 
 interface ChatMsg { username: string; message: string; avatarShirtColor?: string }
 
+/** Action state driven by the avatar panel — read each frame via ref (no re-renders) */
+export interface LocalAction {
+  emote: { emoji: string; until: number } | null;
+  anim:  { type: 'dance' | 'sit' | 'dig' | 'fish' | 'axe' | 'interact'; until: number } | null;
+}
+
 interface IsometricCanvasProps {
-  localPlayerId:  number;
-  localAvatar:    Avatar | undefined;
-  localUsername?: string;
-  players:        Record<number, PlayerSummary>;
-  messages?:      ChatMsg[];
-  onMove:         (x: number, y: number) => void;
-  onClickSelf?:   () => void;
-  onClickPlayer?: (player: PlayerSummary) => void;
-  onClickObject?: (type: 'fountain' | 'tree' | 'bench') => void;
+  localPlayerId:   number;
+  localAvatar:     Avatar | undefined;
+  localUsername?:  string;
+  players:         Record<number, PlayerSummary>;
+  messages?:       ChatMsg[];
+  /** Mutable ref that drives dance / sit / emote without causing re-renders */
+  localActionRef?: React.RefObject<LocalAction>;
+  onMove:          (x: number, y: number) => void;
+  onClickSelf?:    () => void;
+  onClickPlayer?:  (player: PlayerSummary) => void;
+  onClickObject?:  (type: 'fountain' | 'tree' | 'bench') => void;
+  /** Called once with the raw <canvas> element so the parent can screenshot it */
+  onCanvasMount?:  (el: HTMLCanvasElement) => void;
 }
 
 export function IsometricCanvas({
-  localPlayerId, localAvatar, localUsername, players, messages, onMove,
-  onClickSelf, onClickPlayer, onClickObject,
+  localPlayerId, localAvatar, localUsername, players, messages,
+  localActionRef, onMove,
+  onClickSelf, onClickPlayer, onClickObject, onCanvasMount,
 }: IsometricCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -490,6 +615,14 @@ export function IsometricCanvas({
   const camRef           = useRef({ x: 0.0, y: 0.0 });
   const targetTileRef    = useRef<{ x: number; y: number } | null>(null);
   const highlightTimeRef = useRef(0);
+
+  // Sprite animation state: keyed by player id (-1 = local)
+  const animStateMapRef     = useRef<Map<number, CharAnimState>>(new Map());
+  // Previous position per player (for direction + walk detection)
+  const prevPosMapRef       = useRef<Map<number, { x: number; y: number }>>(new Map());
+
+  // Preload all sprites once on mount
+  useEffect(() => { loadSprites(); }, []);
 
   // Speech bubbles: username → { text, startTime }
   const bubblesRef = useRef<Map<string, { text: string; startTime: number; color: string }>>(new Map());
@@ -509,6 +642,11 @@ export function IsometricCanvas({
   useEffect(() => { onClickSelfRef.current   = onClickSelf;   }, [onClickSelf]);
   useEffect(() => { onClickPlayerRef.current = onClickPlayer; }, [onClickPlayer]);
   useEffect(() => { onClickObjectRef.current = onClickObject; }, [onClickObject]);
+
+  // Fire onCanvasMount once so the parent can grab the HTMLCanvasElement (e.g. for screenshot)
+  useEffect(() => {
+    if (canvasRef.current && onCanvasMount) onCanvasMount(canvasRef.current);
+  }, [onCanvasMount]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Update bubbles whenever a new message arrives
   useEffect(() => {
@@ -766,23 +904,57 @@ export function IsometricCanvas({
       const pendingBubbles: BubbleDraw[] = [];
 
       // ── Local player ─────────────────────────────────────────────────────────
-      const la = localAvatarRef.current;
-      const localUname = localUsernameRef.current ?? '';
+      const localUname  = localUsernameRef.current ?? '';
       const { sx: lsx, sy: lsy } = isoToScreen(posRef.current.x, posRef.current.y);
+
+      // Compute velocity from previous position (for direction detection)
+      const lPrev  = prevPosMapRef.current.get(-1) ?? posRef.current;
+      const lVelX  = posRef.current.x - lPrev.x;
+      const lVelY  = posRef.current.y - lPrev.y;
+      const lMoving = Math.abs(lVelX) + Math.abs(lVelY) > 0.001;
+      prevPosMapRef.current.set(-1, { x: posRef.current.x, y: posRef.current.y });
+
+      // Read action state
+      const localAction   = localActionRef?.current ?? null;
+      const actionType    = localAction?.anim?.type ?? null;
+      const actionUntil   = localAction?.anim?.until ?? 0;
+
+      // Get or create animation state for local player
+      let lState = animStateMapRef.current.get(-1) ?? makeIdleState();
+
+      // Determine which animation should be playing
+      const targetAnim = determineLocalAnim(lMoving, now, actionType, actionUntil, lState.animKey);
+      if (targetAnim !== lState.animKey) {
+        lState = { ...makeIdleState(), animKey: targetAnim };
+      }
+
+      // Update direction when moving
+      if (lMoving) {
+        const dir = getDirFromVel(lVelX, lVelY);
+        lState = { ...lState, row: dir.row, flip: dir.flip };
+      }
+
+      // Advance frame
+      lState = advanceAnim(lState, now);
+      animStateMapRef.current.set(-1, lState);
+
+      // Store local screen position for emote / bubble pass (screen-space, after restore)
+      const localScreenSx = lsx - camRef.current.x;
+      const localScreenSy = lsy + TILE_H / 2 - camRef.current.y + TILE_H * 2;
+
       const localBubble = getBubble(localUname);
       if (localBubble) {
         pendingBubbles.push({
           ...localBubble, username: localUname,
-          sx: lsx - camRef.current.x,
-          sy: lsy + TILE_H / 2 - camRef.current.y + TILE_H * 2,
+          sx: localScreenSx,
+          sy: localScreenSy,
         });
       }
+      // Capture state for closure (avoid stale ref in entity draw)
+      const lStateSnap = lState;
       entities.push({
         depth: posRef.current.x + posRef.current.y,
-        draw:  () => drawCharacter(
-          ctx, lsx, lsy + TILE_H / 2,
-          la?.skinColor, la?.shirtColor, la?.pantsColor, la?.hairColor, 'Tú',
-        ),
+        draw:  () => drawSpriteCharacter(ctx, lsx, lsy + TILE_H / 2, lStateSnap, 'Tú'),
       });
 
       // ── Remote players ───────────────────────────────────────────────────────
@@ -790,6 +962,26 @@ export function IsometricCanvas({
         if (p.id === localPlayerId || p.posX == null || p.posY == null) continue;
         const { sx: rx, sy: ry } = isoToScreen(p.posX, p.posY);
         const depth = p.posX + p.posY;
+
+        // Compute movement direction from previous known position
+        const rPrev   = prevPosMapRef.current.get(p.id) ?? { x: p.posX, y: p.posY };
+        const rVelX   = p.posX - rPrev.x;
+        const rVelY   = p.posY - rPrev.y;
+        const rMoving = Math.abs(rVelX) + Math.abs(rVelY) > 0.001;
+        prevPosMapRef.current.set(p.id, { x: p.posX, y: p.posY });
+
+        let rState = animStateMapRef.current.get(p.id) ?? makeIdleState();
+        const rTargetAnim = rMoving ? 'walk' : 'idle';
+        if (rTargetAnim !== rState.animKey) {
+          rState = { ...makeIdleState(), animKey: rTargetAnim, row: rState.row, flip: rState.flip };
+        }
+        if (rMoving) {
+          const dir = getDirFromVel(rVelX, rVelY);
+          rState = { ...rState, row: dir.row, flip: dir.flip };
+        }
+        rState = advanceAnim(rState, now);
+        animStateMapRef.current.set(p.id, rState);
+
         const pBubble = getBubble(p.username);
         if (pBubble) {
           pendingBubbles.push({
@@ -798,13 +990,10 @@ export function IsometricCanvas({
             sy: ry + TILE_H / 2 - camRef.current.y + TILE_H * 2,
           });
         }
+        const rStateSnap = rState;
         entities.push({
           depth,
-          draw: () => drawCharacter(
-            ctx, rx, ry + TILE_H / 2,
-            p.avatar?.skinColor, p.avatar?.shirtColor, p.avatar?.pantsColor, p.avatar?.hairColor,
-            p.username,
-          ),
+          draw: () => drawSpriteCharacter(ctx, rx, ry + TILE_H / 2, rStateSnap, p.username),
         });
       }
 
@@ -821,6 +1010,27 @@ export function IsometricCanvas({
           bd.alpha, bd.scale, bd.color,
           canvas.width, canvas.height,
         );
+      }
+
+      // ── Emote pass — floating emoji above local player ────────────────────────
+      const emote = localAction?.emote;
+      if (emote && now < emote.until) {
+        const EMOTE_DUR = 3000;
+        const elapsed   = EMOTE_DUR - (emote.until - now);
+        const progress  = elapsed / EMOTE_DUR;
+        const alpha     = progress > 0.75 ? Math.max(0, 1 - (progress - 0.75) / 0.25) : 1;
+        const floatUp   = 40 * progress;
+
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.font = '30px serif';
+        ctx.textAlign    = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(emote.emoji, localScreenSx, localScreenSy - 95 - floatUp);
+        ctx.restore();
+      } else if (emote && now >= emote.until && localActionRef?.current?.emote === emote) {
+        // Clear expired emote
+        if (localActionRef.current) localActionRef.current.emote = null;
       }
 
       animId = requestAnimationFrame(loop);
